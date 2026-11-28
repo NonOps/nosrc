@@ -59,13 +59,23 @@ These are operating modes of one executable, not separate guest runtimes. MCP ca
 
 The model-generated assertion suite is supplemental. It does not replace the operator-authored SPEC verification suite, and passing tests do not prove correctness or security.
 
+## Install a release binary
+
+Prebuilt binaries for Linux (x86_64 and aarch64, glibc 2.39+), macOS (Apple Silicon), and Windows (x86_64 MSVC) are attached to each [GitHub Release](https://github.com/NonOps/nosrc/releases). Verify downloads with the published SHA-256 checksums. See [Installation and deployment](docs/INSTALL.md) for exact commands, container usage, and supervisor examples.
+
+For a source build, Rust 1.97 or later is required:
+
+```sh
+cargo install --path .
+```
+
 ## Quick start: HTTP
 
-Requirements: Rust 1.97 or later, Cargo, and an OpenAI-compatible API key.
+Requirements: an installed nosrc binary and an OpenAI-compatible API key. Rust is not required when using a release binary.
 
 ```sh
 export LLM_API_KEY="your-api-key"
-cargo run -- --spec ./examples/minimal/SPEC.md --port 8080
+nosrc --spec ./examples/minimal/SPEC.md --port 8080
 ```
 
 The listener binds to `127.0.0.1` by default. Use `--bind 0.0.0.0` only when external access is intended. Check the runtime and example endpoint:
@@ -81,7 +91,7 @@ curl -i http://localhost:8080/hello
 
 ```sh
 export LLM_API_KEY="your-api-key" # required for source: "spec"
-cargo run -- mcp --spec ./examples/minimal/SPEC.md
+nosrc mcp --spec ./examples/minimal/SPEC.md
 ```
 
 The default MCP mode uses stdio and does not open an HTTP listener. It exposes six tools: `prepare_app`, `activate_app`, `invoke_app`, `get_app_status`, `rollback_app`, and `export_app`. Exports are confined to the configured `--export-root` (default `./.nosrc-exports`). Rollback is limited to the immediately previous retained generation. Generation state and rollback history are process-local and disappear when the MCP process exits. Failed `prepare_app` calls return bounded structured diagnostics: stable verification-case IDs, expected/actual status, allowlisted response headers, redacted JSON body previews where safe, compiler details, and resource-limit categories. Trusted verification policy, request inputs, and arbitrary non-JSON response bodies are not returned.
@@ -89,7 +99,7 @@ The default MCP mode uses stdio and does not open an HTTP listener. It exposes s
 MCP can also start without an operator SPEC:
 
 ```sh
-cargo run -- mcp
+nosrc mcp
 ```
 
 This starts with empty application state and baseline runtime resource limits. The agent can prepare direct JavaScript with `source: "direct_js"`, or provide a draft contract with `source: "draft_spec"` and a `draft_spec` Markdown string. Draft SPEC data is synthesis input and candidate-test material, not trusted operator policy. Prepared generations can be inspected, and draft-SPEC generations can be exported for review, but **cannot be activated** until an operator reviews the draft and restarts nosrc with it as `--spec PATH`; activation always requires at least one operator-controlled trusted verification case. Direct-JavaScript preparation without a startup SPEC is a compile/preparation check only: it cannot be invoked, activated, or exported. MCP `export_app` accepts only a single bundle directory name beneath the configured `--export-root` (default `./.nosrc-exports`), never an arbitrary filesystem path. The bundle includes `SPEC.md`, handler source, component, assertions, and manifest, and can be served without an API key.
@@ -97,7 +107,7 @@ This starts with empty application state and baseline runtime resource limits. T
 To expose HTTP from the same process and share the active generation with MCP, add `--http-port` (and optionally `--http-bind`):
 
 ```sh
-LLM_API_KEY="your-api-key" cargo run -- mcp --spec ./examples/minimal/SPEC.md --http-port 8080
+LLM_API_KEY="your-api-key" nosrc mcp --spec ./examples/minimal/SPEC.md --http-port 8080
 ```
 
 MCP activation and rollback update the handler used by HTTP ingress. This is one application lifecycle and one generation history, not two runtimes synchronized over a network. The HTTP listener defaults to loopback; use `--http-bind 0.0.0.0` only when external exposure is intended. The stdio transport itself remains local and has no MCP-level authentication.
@@ -134,7 +144,7 @@ The `--spec` file is the operator-controlled trusted policy: a connected agent c
 
 ```sh
 export LLM_API_KEY="your-api-key"
-cargo run -- export --spec ./examples/minimal/SPEC.md --out-dir ./dist
+nosrc export --spec ./examples/minimal/SPEC.md --out-dir ./dist
 ```
 
 The export command runs synthesis (or loads a cache entry), componentization/compilation, trusted and generated verification, and fresh production-instance creation before writing:
@@ -152,7 +162,7 @@ The export directory is for inspection, audit support, and version control. The 
 After exporting a bundle, start the HTTP runtime without an API key or model-provider request:
 
 ```sh
-cargo run -- serve --bundle ./dist --bind 127.0.0.1 --port 8080
+nosrc serve --bundle ./dist --bind 127.0.0.1 --port 8080
 ```
 
 Startup validates the bundle files and SHA-256 metadata, compiles the prebuilt component with the current Wasmtime engine, reruns the assertion suites on separate candidate instances according to the manifest policy mode, runs the fixed host-owned ABI probes on another disposable instance, and creates a fresh serving instance only after every check passes. The HTTP listener opens only after successful validation. This mode does not read a SPEC file, synthesize code, or access an LLM provider.
@@ -221,6 +231,7 @@ Git tags and GitHub Releases use the short milestone form: `v0.1`, `v0.2`, `v0.3
 
 ## Project documentation
 
+- [Installation and deployment](docs/INSTALL.md)
 - [Architecture and implemented design](ARCHITECTURE.md)
 - [CLI reference](docs/CLI.md)
 - [Exported artifact format](docs/ARTIFACTS.md)

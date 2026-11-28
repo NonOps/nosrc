@@ -2,7 +2,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{ChildStdin, ChildStdout, Command};
 
 async fn send_request(
@@ -28,6 +28,12 @@ async fn send_notification(stdin: &mut ChildStdin, notification: Value) {
     bytes.push(b'\n');
     stdin.write_all(&bytes).await.unwrap();
     stdin.flush().await.unwrap();
+}
+
+fn nosrc_command() -> Command {
+    let binary =
+        std::env::var_os("NOSRC_TEST_BINARY").unwrap_or_else(|| env!("CARGO_BIN_EXE_nosrc").into());
+    Command::new(binary)
 }
 
 fn structured_result(response: &Value) -> Value {
@@ -63,7 +69,7 @@ async fn stdio_protocol_supports_prepare_status_activate_and_invoke() {
     let spec_path = directory.path().join("SPEC.md");
     std::fs::write(&spec_path, spec).unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nosrc"))
+    let mut child = nosrc_command()
         .arg("mcp")
         .arg("--spec")
         .arg(&spec_path)
@@ -291,7 +297,7 @@ async fn shared_http_listener_serves_the_generation_activated_over_mcp() {
     std::fs::write(&spec_path, spec).unwrap();
     let http_port = free_port();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nosrc"))
+    let mut child = nosrc_command()
         .arg("mcp")
         .arg("--spec")
         .arg(&spec_path)
@@ -533,7 +539,7 @@ async fn shared_http_listener_serves_the_generation_activated_over_mcp() {
 async fn sigterm_stops_shared_http_and_mcp_process() {
     let directory = tempfile::tempdir().unwrap();
     let http_port = free_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nosrc"))
+    let mut child = nosrc_command()
         .arg("mcp")
         .arg("--http-port")
         .arg(http_port.to_string())
@@ -614,7 +620,7 @@ async fn sigterm_stops_shared_http_and_mcp_process() {
 async fn closing_mcp_stdin_stops_shared_http_and_process() {
     let directory = tempfile::tempdir().unwrap();
     let http_port = free_port();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nosrc"))
+    let mut child = nosrc_command()
         .arg("mcp")
         .arg("--http-port")
         .arg(http_port.to_string())
@@ -689,7 +695,7 @@ async fn closing_mcp_stdin_stops_shared_http_and_process() {
 
 #[tokio::test]
 async fn stdio_protocol_rejects_mistyped_tool_arguments() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nosrc"))
+    let mut child = nosrc_command()
         .arg("mcp")
         .arg("--no-cache")
         .stdin(Stdio::piped())
@@ -772,7 +778,7 @@ async fn mcp_exported_generation_can_be_served_offline_without_provider_credenti
     let export_root = directory.path().join("exports");
     std::fs::write(&spec_path, spec).unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nosrc"))
+    let mut child = nosrc_command()
         .arg("mcp")
         .arg("--spec")
         .arg(&spec_path)
@@ -889,7 +895,7 @@ async fn mcp_exported_generation_can_be_served_offline_without_provider_credenti
 
     // Offline serving is a separate process and must not require any provider settings.
     let port = free_port();
-    let mut server = Command::new(env!("CARGO_BIN_EXE_nosrc"))
+    let mut server = nosrc_command()
         .arg("serve")
         .arg("--bundle")
         .arg(&bundle)
@@ -900,35 +906,64 @@ async fn mcp_exported_generation_can_be_served_offline_without_provider_credenti
         .env_remove("LLM_MODEL")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .expect("failed to start offline bundle server");
+    let mut stderr = server.stderr.take().expect("server stderr must be piped");
+    let stderr_task = tokio::spawn(async move {
+        let mut bytes = Vec::new();
+        stderr.read_to_end(&mut bytes).await.unwrap();
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .expect("failed to build bounded HTTP client");
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
     loop {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_ok()
-        {
-            let health = raw_http(port, &simple_get("/healthz")).await;
-            if health.starts_with("HTTP/1.1 200") {
-                break;
-            }
+        if let Some(status) = server.try_wait().expect("failed to inspect server process") {
+            let server_stderr = stderr_task.await.unwrap();
+            panic!(
+                "offline bundle server exited before becoming healthy ({status}); stderr: {server_stderr}"
+            );
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "offline bundle server did not become healthy"
-        );
+        let last_probe_error = match client
+            .get(format!("http://127.0.0.1:{port}/healthz"))
+            .send()
+            .await
+        {
+            Ok(response) if response.status().is_success() => break,
+            Ok(response) => format!("health endpoint returned {}", response.status()),
+            Err(error) => error.to_string(),
+        };
+        if tokio::time::Instant::now() >= deadline {
+            let _ = server.kill().await;
+            let _ = server.wait().await;
+            let server_stderr = stderr_task.await.unwrap();
+            panic!(
+                "offline bundle server did not become healthy: {last_probe_error}; stderr: {server_stderr}"
+            );
+        }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    let response = raw_http(port, &simple_get("/health")).await;
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert!(response.ends_with("offline"), "{response}");
+    let response = client
+        .get(format!("http://127.0.0.1:{port}/health"))
+        .send()
+        .await
+        .expect("offline health endpoint request failed");
+    assert_eq!(response.status(), reqwest::StatusCode::OK);
+    assert_eq!(
+        response.text().await.unwrap(),
+        "offline",
+        "offline health endpoint returned an unexpected body"
+    );
 
     server.kill().await.unwrap();
     let _ = server.wait().await;
+    let _ = stderr_task.await.unwrap();
 }
 
 #[tokio::test]
@@ -953,7 +988,7 @@ async fn stdio_guest_trap_is_isolated_and_instance_recovers() {
     let spec_path = directory.path().join("SPEC.md");
     std::fs::write(&spec_path, spec).unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_nosrc"))
+    let mut child = nosrc_command()
         .arg("mcp")
         .arg("--spec")
         .arg(&spec_path)

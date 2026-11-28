@@ -25,9 +25,11 @@ Cargo requires a three-component SemVer package version. Keep that internal vers
    git push origin v0.1
    ```
 
-5. The Release workflow validates the tag against `Cargo.toml`, runs the Windows and macOS test suite (`platforms.yml`, about 25 minutes, because those platforms do not run on every commit), and only then creates a GitHub Release named exactly after the tag, with generated release notes. If the platform tests fail, no release is created; fix the problem, delete the tag, and tag again.
+5. The Release workflow validates the tag against `Cargo.toml` and requires the tagged commit to be reachable from `main`.
+6. It runs the Windows and macOS test suite (`platforms.yml`), builds Linux x86_64, Linux aarch64, macOS Apple Silicon, and Windows x86_64 (MSVC) release binaries, then smoke-tests the Linux x86_64 release binary by exporting and serving a bundle offline without provider credentials.
+7. Only after every gate passes does it create the GitHub Release, upload the archives and `SHA256SUMS`, and publish the multi-architecture container image to `ghcr.io/nonops/nosrc`.
 
-The workflow rejects tags with a patch component, prerelease suffix, or major/minor mismatch. It does not build or upload release binaries yet; binary/container distribution is a separate roadmap item.
+The workflow rejects tags with a patch component, prerelease suffix, major/minor mismatch, or a commit that is not already on `main`. If a required check fails, no release is published; fix the problem, delete the tag, and tag again. Linux binaries are built on Ubuntu 24.04 and require glibc 2.39 or later. These are glibc builds, not musl/static builds. Windows x86_64 binaries are built natively with the MSVC toolchain. The container uses Debian Trixie and runs as UID/GID 10001. Checksums are integrity checks only: artifacts are not described as signed or attested.
 
 ## Validation
 
