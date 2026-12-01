@@ -59,7 +59,7 @@ jobs:
 
       - name: Upload reproducible benchmark reports
         if: always() && hashFiles('target/spec-evaluation/*.json') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: spec-evaluation-baseline
           path: target/spec-evaluation/*.json
